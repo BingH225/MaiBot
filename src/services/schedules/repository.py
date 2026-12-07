@@ -57,6 +57,10 @@ def read_schedule_items(
     return items
 
 
+class ScheduleNotFoundError(ValueError):
+    """当前操作范围内没有对应日程。"""
+
+
 class ScheduleRepository:
     """服务持有每个会话唯一的存储实例；单次修改只写对应会话文件。"""
 
@@ -150,7 +154,7 @@ class ScheduleRepository:
                 if options.get("session_id", sid) != sid:
                     raise ValueError("不能修改日程所属聊天")
                 return execute_todo(store, command)
-        raise ValueError("当前聊天中不存在此日程，请先查询真实 ID")
+        raise ScheduleNotFoundError("当前聊天中不存在此日程，请先查询真实 ID")
 
 
 def write_private_bytes(path: Path, content: bytes) -> None:

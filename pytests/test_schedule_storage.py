@@ -3,7 +3,7 @@
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from unittest.mock import AsyncMock, Mock
 
 import base64
@@ -364,23 +364,37 @@ async def test_finish_oserror_recovers_receipt_and_dispatches_remaining_items_on
 
 
 @pytest.mark.asyncio
-async def test_pending_receipt_respects_cancel_revision_change(
+@pytest.mark.parametrize(
+    ("session_id", "action", "first_status"),
+    [("group-a", "cancel", "cancelled"), ("owner", "delete", None)],
+)
+async def test_pending_receipt_respects_cancel_or_delete(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     sessions,
+    session_id: str,
+    action: str,
+    first_status: Optional[str],
 ) -> None:
     repository = ScheduleRepository(tmp_path)
-    first = add(repository, "group-a", due_at="2035-01-01T00:00:00+00:00")
-    add(repository, "group-a", due_at="2035-01-01T00:00:00+00:00")
+    first = add(repository, session_id, due_at="2035-01-01T00:00:00+00:00")
+    second = add(repository, session_id, due_at="2035-01-01T00:00:00+00:00")
     monkeypatch.setattr("src.services.schedules.store.time.time", lambda: 2100000000.0)
     service = _service(tmp_path, repository)
     runtime = SimpleNamespace(enqueue_internal_task=Mock())
     monkeypatch.setattr(heartflow_manager, "_is_session_allowed", AsyncMock(return_value=True))
     monkeypatch.setattr(heartflow_manager, "get_or_create_heartflow_chat", AsyncMock(return_value=runtime))
     monkeypatch.setattr("src.services.schedules.service.load_prompt", lambda _, schedule: schedule)
+    counts = _count_dispatches(service, monkeypatch)
     _fail_first_triggered_save(monkeypatch, first["id"])
+
     await service.tick()
-    await service.command({"action": "cancel", "todo_id": first["id"]}, session_id="group-a")
+    assert counts == {first["id"]: 1}
+    await service.command({"action": action, "todo_id": first["id"]}, session_id=session_id)
     await service.tick()
-    stored = next(item for item in ScheduleRepository(tmp_path).list(True, "group-a") if item["id"] == first["id"])
-    assert stored["status"] == "cancelled"
+    await service.tick()
+
+    stored = {item["id"]: item["status"] for item in ScheduleRepository(tmp_path).list(True, session_id)}
+    assert stored.get(first["id"]) == first_status
+    assert stored[second["id"]] == "triggered"
+    assert counts == {first["id"]: 1, second["id"]: 1}

@@ -10,7 +10,7 @@ from src.common.logger import get_logger
 from src.common.paths import get_instance_root
 from src.common.prompt_i18n import load_prompt
 
-from .repository import ScheduleRepository, schedules_directory
+from .repository import ScheduleNotFoundError, ScheduleRepository, schedules_directory
 
 logger = get_logger("schedule")
 
@@ -139,7 +139,7 @@ class ScheduleService:
                 else:
                     receipt = {"todo_id": item["id"], "revision": item["revision"], "error": "", "failed": False}
                 try:
-                    await self.command({"action": "finish", **receipt})
+                    await self._save_receipt(receipt)
                 except Exception:
                     self._pending_receipts.setdefault(session_id, []).append(receipt)
                     remaining = queue[idx + 1 :]
@@ -148,12 +148,19 @@ class ScheduleService:
                     logger.warning("日程 %s 回执写入失败，将在后续轮次补写", item["id"], exc_info=True)
                     break
 
+    async def _save_receipt(self, receipt: Dict[str, Any]) -> None:
+        try:
+            await self.command({"action": "finish", **receipt})
+        except ScheduleNotFoundError:
+            # 已删除的事项不再有回执可补写，继续处理同批剩余项。
+            return
+
     async def _flush_pending_receipts(self, session_id: str) -> bool:
         """补写已投递但回执落盘失败的事项。再次 OSError 时保留队列并返回 False。"""
         pending = self._pending_receipts.get(session_id, [])
         while pending:
             try:
-                await self.command({"action": "finish", **pending[0]})
+                await self._save_receipt(pending[0])
             except OSError:
                 return False
             pending.pop(0)
